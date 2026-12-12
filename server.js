@@ -7,6 +7,7 @@ import passport from "passport";
 import { Strategy as LocalStrategy } from "passport-local";
 import GoogleStrategy from "passport-google-oauth2";
 import session from "express-session";
+import MongoStore from "connect-mongo";
 import env from "dotenv";
 import path from "path";
 import { fileURLToPath } from "url";
@@ -23,12 +24,13 @@ env.config();
 mongoose.set('strictQuery', false);
 
 // ---------- MongoDB connection ----------
-mongoose.connect(process.env.MONGODB_URI, {
+const mongoConnection = mongoose.connect(process.env.MONGODB_URI, {
   useNewUrlParser: true,
   useUnifiedTopology: true,
   tls: true,
   tlsInsecure: true, // disable certificate validation for dev/testing only
-}).catch(err => {
+});
+mongoConnection.catch(err => {
   console.error("MongoDB connection error:", err);
 });
 
@@ -57,9 +59,27 @@ app.use(express.static(path.join(__dirname, "public")));
 app.use(express.json());
 app.use(bodyParser.urlencoded({ extended: true }));
 
+// Store sessions in MongoDB so logins survive across Vercel's serverless instances
+// (the default in-memory store loses them). Without MONGODB_URI, e.g. when trying
+// the app locally, fall back to the in-memory store.
+const mongoClient = mongoConnection.then(m => m.connection.getClient());
+mongoClient.catch(() => {}); // already logged above; don't crash the server over it
+
+const sessionStore = process.env.MONGODB_URI
+  ? MongoStore.create({
+      clientPromise: mongoClient,
+      collectionName: "sessions",
+      ttl: 60 * 60 * 24, // 1 day, same as the cookie
+    })
+  : undefined;
+// connect-mongo 4 doesn't handle a failed connection in its internal setup promise,
+// which would crash the server; session requests still report the error themselves.
+sessionStore?.collectionP?.catch(() => {});
+
 app.use(
   session({
     secret: process.env.SESSION_SECRET,
+    store: sessionStore,
     resave: false,
     saveUninitialized: false,
     cookie: {
@@ -99,7 +119,8 @@ passport.use(
     {
       clientID: process.env.GOOGLE_CLIENT_ID,
       clientSecret: process.env.GOOGLE_CLIENT_SECRET,
-      callbackURL: "https://anime-explorer.onrender.com/auth/google/callback",
+      // Set GOOGLE_CALLBACK_URL to https://<your-site>/auth/google/callback in production
+      callbackURL: process.env.GOOGLE_CALLBACK_URL || "http://localhost:3000/auth/google/callback",
     },
     async (accessToken, refreshToken, profile, done) => {
       try {
