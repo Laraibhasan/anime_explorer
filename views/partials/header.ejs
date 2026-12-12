@@ -1,0 +1,30 @@
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="site-header">
+  <div class="header-inner">
+    <a class="logo" href="/" aria-label="Anime Explorer home">Anime<span>Explorer</span></a>
+
+    <form class="search" action="/search" method="get" role="search">
+      <%- include('icons', { icon: 'search' }) %>
+      <input type="search" name="q" value="<%= locals.query || "" %>" placeholder="Search anime…" aria-label="Search anime" autocomplete="off" maxlength="100" required>
+    </form>
+
+    <nav class="nav" aria-label="Main">
+      <a class="nav-link <%= locals.path === '/favorites' ? 'is-active' : '' %>" href="/favorites" <%- locals.path === '/favorites' ? 'aria-current="page"' : '' %>>
+        <%- include('icons', { icon: 'heart' }) %><span class="nav-label">Favorites</span>
+      </a>
+      <% const user = locals.user; if (user) { %>
+        <details class="account">
+          <summary class="avatar" aria-label="Account menu"><%= user.email.charAt(0).toUpperCase() %></summary>
+          <div class="account-menu">
+            <p class="account-email" title="<%= user.email %>"><%= user.email %></p>
+            <a href="/favorites">My favorites</a>
+            <a href="/logout">Log out</a>
+          </div>
+        </details>
+      <% } else { %>
+        <a class="btn btn-ghost btn-sm" href="/login">Log in</a>
+        <a class="btn btn-primary btn-sm" href="/signup">Sign up</a>
+      <% } %>
+    </nav>
+  </div>
+</header>

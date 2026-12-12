@@ -1,440 +1,286 @@
-import express from "express";
-import axios from "axios";
-import bodyParser from "body-parser";
-import mongoose from "mongoose";
-import bcrypt from "bcrypt";
-import passport from "passport";
-import { Strategy as LocalStrategy } from "passport-local";
-import GoogleStrategy from "passport-google-oauth2";
-import session from "express-session";
-import MongoStore from "connect-mongo";
-import env from "dotenv";
+import "dotenv/config";
+import crypto from "crypto";
 import path from "path";
 import { fileURLToPath } from "url";
+import express from "express";
+import session from "express-session";
+import passport, { googleEnabled, hashPassword, MIN_PASSWORD_LENGTH } from "./lib/auth.js";
+import { Favorite, User, createSessionStore, dbStatus, favoriteIdsFor, findUserByEmail } from "./lib/db.js";
+import { GENRES, fetchAnimeByIds, fetchAnimePage, isValidAnimeId } from "./lib/anilist.js";
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-
-const app = express();
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = process.env.PORT || 3000;
-const saltRounds = 10;
+const isProduction = Boolean(process.env.VERCEL) || process.env.NODE_ENV === "production";
 
-env.config();
-
-mongoose.set('strictQuery', false);
-
-// ---------- MongoDB connection ----------
-const mongoConnection = mongoose.connect(process.env.MONGODB_URI, {
-  useNewUrlParser: true,
-  useUnifiedTopology: true,
-  tls: true,
-  tlsInsecure: true, // disable certificate validation for dev/testing only
-});
-// Last database error, shown (without the connection string) on /health
-let lastDbError = null;
-mongoConnection.catch(err => {
-  lastDbError = err;
-  console.error("MongoDB connection error:", err);
-});
-
-const db = mongoose.connection;
-db.on("error", err => {
-  lastDbError = err;
-  console.error("MongoDB connection error:", err);
-});
-
-// ---------- Define Schemas & Models ----------
-const userSchema = new mongoose.Schema({
-  email: { type: String, required: true, unique: true },
-  password: { type: String, required: true },
-  provider: { type: String, default: "local" }
-});
-
-const favoriteSchema = new mongoose.Schema({
-  user_id: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
-  anime_id: { type: String, required: true }
-}, { indexes: [{ unique: true, fields: ['user_id', 'anime_id'] }] });
-
-const User = mongoose.model("User", userSchema);
-const Favorite = mongoose.model("Favorite", favoriteSchema);
-
-// ---------- Middleware ----------
+// ---------- App setup ----------
+const app = express();
 app.set("view engine", "ejs");
 app.set("views", path.join(__dirname, "views"));
-app.use(express.static(path.join(__dirname, "public")));
-app.use(express.json());
-app.use(bodyParser.urlencoded({ extended: true }));
+app.set("trust proxy", 1); // Vercel sits behind a proxy; needed for secure cookies
+app.disable("x-powered-by");
 
-// Store sessions in MongoDB so logins survive across Vercel's serverless instances
-// (the default in-memory store loses them). Without MONGODB_URI, e.g. when trying
-// the app locally, fall back to the in-memory store.
-const mongoClient = mongoConnection.then(m => m.connection.getClient());
-mongoClient.catch(() => {}); // already logged above; don't crash the server over it
+app.use(express.static(path.join(__dirname, "public"), { maxAge: isProduction ? "1h" : 0 }));
+app.use(express.json({ limit: "10kb" }));
+app.use(express.urlencoded({ extended: false, limit: "10kb" }));
 
-const sessionStore = process.env.MONGODB_URI
-  ? MongoStore.create({
-      clientPromise: mongoClient,
-      collectionName: "sessions",
-      ttl: 60 * 60 * 24, // 1 day, same as the cookie
-    })
-  : undefined;
-// connect-mongo 4 doesn't handle a failed connection in its internal setup promise,
-// which would crash the server; session requests still report the error themselves.
-sessionStore?.collectionP?.catch(() => {});
+let sessionSecret = process.env.SESSION_SECRET;
+if (!sessionSecret) {
+  if (isProduction) throw new Error("SESSION_SECRET must be set in production");
+  sessionSecret = crypto.randomBytes(32).toString("hex");
+  console.warn("SESSION_SECRET is not set: using a temporary one (logins reset when the server restarts).");
+}
 
 app.use(
   session({
-    secret: process.env.SESSION_SECRET,
-    store: sessionStore,
+    secret: sessionSecret,
+    store: createSessionStore(),
     resave: false,
     saveUninitialized: false,
     cookie: {
-      maxAge: 1000 * 60 * 60 * 24, // 1 day
-      secure: false,
+      maxAge: 1000 * 60 * 60 * 24 * 7, // 7 days
       httpOnly: true,
+      sameSite: "lax",
+      secure: "auto", // HTTPS-only cookie when the site is served over HTTPS
     },
   })
 );
-
 app.use(passport.initialize());
 app.use(passport.session());
 
-// ---------- Passport Local Strategy ----------
-passport.use(
-  new LocalStrategy(
-    { usernameField: "email", passwordField: "password" },
-    async (email, password, done) => {
-      try {
-        const user = await User.findOne({ email: email.trim() });
-        if (!user) return done(null, false, { message: "User not found" });
+// Changes on every deploy, so browsers fetch the new CSS/JS instead of a cached copy
+const assetVersion = (process.env.VERCEL_GIT_COMMIT_SHA || String(Date.now())).slice(0, 10);
 
-        const valid = await bcrypt.compare(password.trim(), user.password);
-        if (!valid) return done(null, false, { message: "Incorrect password" });
-        return done(null, user);
-      } catch (err) {
-        return done(err);
-      }
-    }
-  )
-);
-
-// ---------- Passport Google Strategy ----------
-passport.use(
-  "google",
-  new GoogleStrategy(
-    {
-      clientID: process.env.GOOGLE_CLIENT_ID,
-      clientSecret: process.env.GOOGLE_CLIENT_SECRET,
-      // Set GOOGLE_CALLBACK_URL to https://<your-site>/auth/google/callback in production
-      callbackURL: process.env.GOOGLE_CALLBACK_URL || "http://localhost:3000/auth/google/callback",
-    },
-    async (accessToken, refreshToken, profile, done) => {
-      try {
-        let user = await User.findOne({ email: profile.email });
-        if (!user) {
-          user = await User.create({
-            email: profile.email,
-            password: "google", // Not used for OAuth users
-            provider: "google"
-          });
-        }
-        return done(null, user);
-      } catch (err) {
-        return done(err);
-      }
-    }
-  )
-);
-
-// ---------- Passport Session ----------
-passport.serializeUser((user, done) => {
-  done(null, user._id);
+// Values every page template can use
+app.use((req, res, next) => {
+  res.locals.assetVersion = assetVersion;
+  res.locals.user = req.user || null;
+  res.locals.path = req.path;
+  res.locals.query = "";
+  res.locals.genres = GENRES;
+  res.locals.googleEnabled = googleEnabled;
+  next();
 });
 
-passport.deserializeUser(async (id, done) => {
-  try {
-    const user = await User.findById(id);
-    done(null, user);
-  } catch (err) {
-    done(err);
-  }
-});
+// ---------- Helpers ----------
+// Requests made by public/js/script.js (Load More, favorite buttons), which expect JSON back
+const isAjax = req => req.get("X-Requested-With") === "XMLHttpRequest" || Boolean(req.is("application/json"));
 
-// ---------- AniList API helpers ----------
-const ANILIST_URL = "https://graphql.anilist.co";
-const PER_PAGE = 25;
-
-// The genre dropdown in views/index.ejs uses the old Jikan/MyAnimeList genre IDs.
-// AniList filters by genre name instead, so map the IDs to names here.
-const GENRES = {
-  1: "Action",
-  2: "Adventure",
-  4: "Comedy",
-  8: "Drama",
-  10: "Fantasy",
-  14: "Horror",
-  22: "Romance",
-  24: "Sci-Fi",
-  30: "Sports",
-};
-
-const MEDIA_FIELDS = `
-  id
-  idMal
-  title { romaji english }
-  episodes
-  averageScore
-  description(asHtml: false)
-  coverImage { large }
-`;
-
-const LIST_QUERY = `
-  query ($page: Int, $perPage: Int, $search: String, $genre: String, $sort: [MediaSort]) {
-    Page(page: $page, perPage: $perPage) {
-      media(type: ANIME, search: $search, genre: $genre, sort: $sort, isAdult: false) { ${MEDIA_FIELDS} }
-    }
-  }
-`;
-
-const BY_MAL_IDS_QUERY = `
-  query ($ids: [Int], $perPage: Int) {
-    Page(perPage: $perPage) { media(type: ANIME, idMal_in: $ids) { ${MEDIA_FIELDS} } }
-  }
-`;
-
-const BY_ANILIST_IDS_QUERY = `
-  query ($ids: [Int], $perPage: Int) {
-    Page(perPage: $perPage) { media(type: ANIME, id_in: $ids) { ${MEDIA_FIELDS} } }
-  }
-`;
-
-// AniList descriptions can contain HTML tags (<br>, <i>) and entities.
-function cleanDescription(text) {
-  if (!text) return null;
-  return text
-    .replace(/<br\s*\/?>/gi, " ")
-    .replace(/<[^>]+>/g, "")
-    .replace(/&quot;/g, '"')
-    .replace(/&#039;/g, "'")
-    .replace(/&amp;/g, "&")
-    .replace(/\s+/g, " ")
-    .trim();
+function pageNumber(value) {
+  const page = Number.parseInt(value, 10);
+  return Number.isInteger(page) && page > 0 && page <= 500 ? page : 1;
 }
 
-// Favorites are stored by MyAnimeList ID (from when the app used Jikan), and AniList
-// knows each anime's MAL ID, so existing favorites keep working. The few AniList
-// entries with no MAL ID get an "al-<AniList id>" ID instead.
-function animeId(media) {
-  return media.idMal ? String(media.idMal) : `al-${media.id}`;
+// Only allow redirects to paths on this site (e.g. "/favorites"), never to other sites.
+function safeNext(value) {
+  return typeof value === "string" && /^\/(?![/\\])/.test(value) ? value : "/";
 }
 
-// Convert an AniList result into the shape the views and public/js/script.js expect
-// (the same fields the Jikan API used to return).
-function toAnime(media) {
-  return {
-    mal_id: animeId(media),
-    title: media.title.english || media.title.romaji,
-    episodes: media.episodes,
-    score: media.averageScore ? (media.averageScore / 10).toFixed(1) : null,
-    synopsis: cleanDescription(media.description),
-    images: { jpg: { image_url: media.coverImage.large } },
-  };
+async function markFavorites(user, animeList) {
+  const favorites = new Set(await favoriteIdsFor(user));
+  return animeList.map(anime => ({ ...anime, isFavorited: favorites.has(anime.id) }));
 }
 
-async function anilist(query, variables) {
-  const response = await axios.post(ANILIST_URL, { query, variables }, { timeout: 15000 });
-  return response.data.data.Page.media;
+// Full page normally; for "Load More" (an AJAX request) just the new cards as HTML.
+function renderList(req, res, next, view, data) {
+  if (!isAjax(req)) return res.render(view, data);
+  res.render("partials/cards", { animeList: data.animeList }, (err, html) => {
+    if (err) return next(err);
+    res.json({ html, hasNextPage: data.hasNextPage });
+  });
 }
 
-async function fetchAnimeList(variables) {
-  const media = await anilist(LIST_QUERY, { perPage: PER_PAGE, ...variables });
-  return media.map(toAnime);
+function requireLogin(req, res, next) {
+  if (req.isAuthenticated()) return next();
+  if (isAjax(req)) return res.status(401).json({ error: "Not logged in" });
+  res.redirect(req.method === "GET" ? `/login?next=${encodeURIComponent(req.originalUrl)}` : "/login");
 }
 
-// Look up several anime by their stored IDs, 50 at a time (AniList's page limit),
-// and return them in the same order as the IDs.
-async function fetchAnimeByIds(ids) {
-  const malIds = ids.filter(id => /^\d+$/.test(id)).map(Number);
-  const anilistIds = ids.filter(id => id.startsWith("al-")).map(id => Number(id.slice(3)));
+// ---------- Browsing ----------
+app.get("/", async (req, res, next) => {
+  const page = pageNumber(req.query.page);
+  const genre = GENRES.find(g => g.toLowerCase() === String(req.query.genre || "").toLowerCase());
+  const showFeatured = page === 1 && !genre && !isAjax(req);
 
-  const found = new Map();
-  for (const [query, list] of [[BY_MAL_IDS_QUERY, malIds], [BY_ANILIST_IDS_QUERY, anilistIds]]) {
-    for (let i = 0; i < list.length; i += 50) {
-      const media = await anilist(query, { ids: list.slice(i, i + 50), perPage: 50 });
-      media.forEach(m => found.set(animeId(m), toAnime(m)));
-    }
-  }
-  return ids.map(id => found.get(id)).filter(Boolean);
-}
+  const [result, trending] = await Promise.all([
+    fetchAnimePage({ page, genre, sort: ["SCORE_DESC"] }),
+    showFeatured ? fetchAnimePage({ page: 1, perPage: 12, sort: ["TRENDING_DESC"] }) : null,
+  ]);
+  const trendingList = trending ? await markFavorites(req.user, trending.animeList) : [];
 
-// Mark which anime in a list the logged-in user has favorited.
-async function markFavorites(req, animeList) {
-  if (!req.isAuthenticated()) return animeList;
-  const favDocs = await Favorite.find({ user_id: req.user._id });
-  const favorites = new Set(favDocs.map(f => f.anime_id));
-  return animeList.map(anime => ({ ...anime, isFavorited: favorites.has(anime.mal_id) }));
-}
-
-// ---------- Routes ----------
-// Quick check of whether the server can reach the database.
-app.get("/health", (req, res) => {
-  const states = ["disconnected", "connected", "connecting", "disconnecting"];
-  const hideUri = text => String(text).replace(/mongodb(\+srv)?:\/\/\S+/g, "mongodb://[hidden]");
-  res.json({
-    database: states[mongoose.connection.readyState] || "unknown",
-    mongodbUriSet: Boolean(process.env.MONGODB_URI),
-    lastError: lastDbError ? `${lastDbError.name}: ${hideUri(lastDbError.message)}` : null,
+  renderList(req, res, next, "index", {
+    title: genre ? `${genre} anime` : null,
+    heading: genre ? `Top ${genre}` : "Top rated of all time",
+    genre: genre || null,
+    animeList: await markFavorites(req.user, result.animeList),
+    hasNextPage: result.hasNextPage,
+    featured: trendingList.find(a => a.banner) || null,
+    trending: trendingList,
   });
 });
 
-app.get("/", async (req, res) => {
-  const page = parseInt(req.query.page, 10) || 1;
-  try {
-    // Fetch top anime
-    const animeList = await markFavorites(req, await fetchAnimeList({ page, sort: ["SCORE_DESC"] }));
+app.get("/search", async (req, res, next) => {
+  const query = String(req.query.q || "").trim().slice(0, 100);
+  if (!query) return res.redirect("/");
+  const page = pageNumber(req.query.page);
 
-    if (req.get("X-Requested-With") === "XMLHttpRequest") {
-      return res.json({ animeList, page });
-    }
-    res.render("index", { animeList, page, user: req.user || null });
-
-  } catch (err) {
-    console.error("GET / failed:", err.code || err.response?.status, err.message);
-    res.status(500).send("Failed to fetch anime data");
-  }
+  const result = await fetchAnimePage({ page, search: query, sort: ["SEARCH_MATCH"] });
+  res.locals.query = query;
+  renderList(req, res, next, "index", {
+    title: `Search: ${query}`,
+    heading: `Results for “${query}”`,
+    genre: null,
+    animeList: await markFavorites(req.user, result.animeList),
+    hasNextPage: result.hasNextPage,
+    featured: null,
+    trending: [],
+  });
 });
+
+// Old genre filter links (by MyAnimeList genre number) → the new genre pages
+const OLD_GENRE_IDS = { 1: "Action", 2: "Adventure", 4: "Comedy", 8: "Drama", 10: "Fantasy", 14: "Horror", 22: "Romance", 24: "Sci-Fi", 30: "Sports" };
+app.get("/genre", (req, res) => {
+  const genre = OLD_GENRE_IDS[req.query.genre];
+  res.redirect(genre ? `/?genre=${encodeURIComponent(genre)}` : "/");
+});
+
+// ---------- Favorites ----------
+app.get("/favorites", requireLogin, async (req, res) => {
+  const ids = await favoriteIdsFor(req.user);
+  const animeList = (await fetchAnimeByIds(ids)).map(anime => ({ ...anime, isFavorited: true }));
+  res.render("favorites", { title: "My favorites", animeList });
+});
+
+app.post("/favorites/add", requireLogin, async (req, res) => {
+  const animeId = String(req.body.animeId || "");
+  if (!isValidAnimeId(animeId)) return res.status(400).json({ error: "Invalid anime" });
+
+  await Favorite.updateOne(
+    { user_id: req.user._id, anime_id: animeId },
+    { $setOnInsert: { user_id: req.user._id, anime_id: animeId } },
+    { upsert: true }
+  );
+  res.json({ success: true });
+});
+
+app.post("/favorites/remove", requireLogin, async (req, res) => {
+  const animeId = String(req.body.animeId || "");
+  if (!isValidAnimeId(animeId)) return res.status(400).json({ error: "Invalid anime" });
+
+  await Favorite.deleteOne({ user_id: req.user._id, anime_id: animeId });
+  res.json({ success: true });
+});
+
+// ---------- Accounts ----------
+const LOGIN_ERRORS = {
+  invalid: "Incorrect email or password.",
+  google: "Google sign-in didn't work. Please try again.",
+  "google-off": "Google sign-in isn't set up on this server.",
+};
+
+const SIGNUP_ERRORS = {
+  email: "Please enter a valid email address.",
+  short: `Password must be at least ${MIN_PASSWORD_LENGTH} characters.`,
+  mismatch: "The passwords don't match.",
+  exists: "An account with this email already exists. Log in instead.",
+  server: "Something went wrong creating your account. Please try again.",
+};
 
 app.get("/login", (req, res) => {
-  const showError = req.query.error;
-  res.render("login", { error: showError });
+  if (req.isAuthenticated()) return res.redirect("/");
+  res.render("login", {
+    title: "Log in",
+    error: LOGIN_ERRORS[req.query.error] || null,
+    next: safeNext(req.query.next),
+  });
 });
 
-app.get("/signup", (req, res) => res.render("signup"));
-
-app.post(
-  "/login",
-  passport.authenticate("local", {
-    failureRedirect: "/login?error=1",
-    successRedirect: "/",
-  })
-);
-
-app.post("/signup", async (req, res) => {
-  const { email, password } = req.body;
-  try {
-    const existing = await User.findOne({ email });
-    if (existing) return res.redirect("/login");
-
-    const hash = await bcrypt.hash(password.trim(), saltRounds);
-    const user = await User.create({ email: email.trim(), password: hash });
-    req.login(user, err => {
-      if (err) console.error(err);
-      res.redirect("/");
-    });
-  } catch (err) {
-    console.error(err);
-    res.redirect("/signup?error=1");
-  }
+app.post("/login", (req, res, next) => {
+  const nextUrl = safeNext(req.body.next);
+  passport.authenticate("local", (err, user) => {
+    if (err) return next(err);
+    if (!user) return res.redirect(`/login?error=invalid&next=${encodeURIComponent(nextUrl)}`);
+    req.login(user, loginErr => (loginErr ? next(loginErr) : res.redirect(nextUrl)));
+  })(req, res, next);
 });
 
-app.get("/favorites", async (req, res) => {
-  if (!req.isAuthenticated()) return res.redirect("/login");
+app.get("/signup", (req, res) => {
+  if (req.isAuthenticated()) return res.redirect("/");
+  res.render("signup", {
+    title: "Sign up",
+    error: SIGNUP_ERRORS[req.query.error] || null,
+    minPasswordLength: MIN_PASSWORD_LENGTH,
+  });
+});
+
+app.post("/signup", async (req, res, next) => {
+  const email = String(req.body.email || "").trim().toLowerCase();
+  const password = String(req.body.password || "").trim();
+  const confirmPassword = String(req.body.confirmPassword || "").trim();
+
+  const error =
+    !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? "email" :
+    password.length < MIN_PASSWORD_LENGTH ? "short" :
+    password !== confirmPassword ? "mismatch" :
+    (await findUserByEmail(email)) ? "exists" :
+    null;
+  if (error) return res.redirect(`/signup?error=${error}`);
+
   try {
-    const favDocs = await Favorite.find({ user_id: req.user._id });
-    const favoriteIds = favDocs.map(r => r.anime_id);
-
-    const animeList = await fetchAnimeByIds(favoriteIds);
-
-    if (req.get("X-Requested-With") === "XMLHttpRequest") {
-      return res.json({ animeList });
-    }
-    res.render("favorites", { animeList, user: req.user });
+    const user = await User.create({ email, password: await hashPassword(password) });
+    req.login(user, err => (err ? next(err) : res.redirect("/")));
   } catch (err) {
-    console.error("GET /favorites failed:", err.code || err.response?.status, err.message);
-    res.status(500).send("Server error");
+    console.error("Signup failed:", err.message);
+    res.redirect(`/signup?error=${err.code === 11000 ? "exists" : "server"}`);
   }
 });
 
 app.get("/logout", (req, res, next) => {
   req.logout(err => {
     if (err) return next(err);
-    req.session.destroy(err => {
-      if (err) return next(err);
+    req.session.destroy(() => {
       res.clearCookie("connect.sid");
       res.redirect("/");
     });
   });
 });
 
-app.get("/auth/google", passport.authenticate("google", { scope: ["profile", "email"] }));
+app.get("/auth/google", (req, res, next) => {
+  if (!googleEnabled) return res.redirect("/login?error=google-off");
+  passport.authenticate("google", { scope: ["profile", "email"] })(req, res, next);
+});
+
 app.get(
   "/auth/google/callback",
-  passport.authenticate("google", { failureRedirect: "/login" }),
+  (req, res, next) => {
+    if (!googleEnabled) return res.redirect("/login?error=google-off");
+    passport.authenticate("google", { failureRedirect: "/login?error=google" })(req, res, next);
+  },
   (req, res) => res.redirect("/")
 );
 
-app.post("/favorites/add", async (req, res) => {
-  if (!req.isAuthenticated()) return res.status(401).json({ error: "Not logged in" });
+// ---------- Status ----------
+// Quick check of whether the server can reach the database.
+app.get("/health", (req, res) => res.json(dbStatus()));
 
-  const userId = req.user._id;
-  const animeId = req.body.animeId;
-  try {
-    await Favorite.updateOne(
-      { user_id: userId, anime_id: animeId },
-      { $setOnInsert: { user_id: userId, anime_id: animeId } },
-      { upsert: true }
-    );
-    res.json({ success: true });
-  } catch (error) {
-    res.status(500).json({ error: "Database error" });
-  }
+// ---------- Errors ----------
+app.use((req, res) => {
+  res.status(404).render("error", {
+    title: "Page not found",
+    status: 404,
+    message: "This page doesn't exist. It may have moved, or the link may be wrong.",
+  });
 });
 
-app.post("/favorites/remove", async (req, res) => {
-  if (!req.isAuthenticated()) return res.status(401).json({ error: "Not logged in" });
-  const userId = req.user._id;
-  const animeId = req.body.animeId;
-  try {
-    await Favorite.deleteOne({ user_id: userId, anime_id: animeId });
-    res.json({ success: true });
-  } catch (err) {
-    res.status(500).json({ error: "Failed to remove favorite" });
-  }
+// Express 5 sends errors from async routes here automatically.
+app.use((err, req, res, next) => {
+  console.error(`${req.method} ${req.originalUrl} failed:`, err);
+  if (res.headersSent) return next(err);
+  const message = err.publicMessage || "Something went wrong on our side. Please try again in a moment.";
+  if (isAjax(req)) return res.status(500).json({ error: message });
+  res.status(500).render("error", { title: "Something went wrong", status: 500, message });
 });
 
-app.get("/search", async (req, res) => {
-  const query = req.query.q;
-  const page = parseInt(req.query.page, 10) || 1;
-  if (!query) return res.redirect("/");
-  try {
-    const animeList = await markFavorites(
-      req,
-      await fetchAnimeList({ page, search: query, sort: ["SEARCH_MATCH"] })
-    );
-    if (req.get("X-Requested-With") === "XMLHttpRequest") {
-      return res.json({ animeList, page });
-    }
-    res.render("index", { animeList, page, user: req.user || null });
-  } catch (err) {
-    console.error("GET /search failed:", err.code || err.response?.status, err.message);
-    res.status(500).send("Failed to search anime");
-  }
-});
-
-app.get("/genre", async (req, res) => {
-  const genre = GENRES[req.query.genre];
-  const page = parseInt(req.query.page) || 1;
-  if (!genre) return res.json({ animeList: [] });
-  try {
-    const animeList = await markFavorites(req, await fetchAnimeList({ page, genre, sort: ["SCORE_DESC"] }));
-    res.json({ animeList });
-  } catch (err) {
-    console.error("GET /genre failed:", err.code || err.response?.status, err.message);
-    res.status(500).json({ error: "Failed to fetch anime by genre" });
-  }
-});
-
-app.listen(PORT, (error) => {
+app.listen(PORT, error => {
   if (error) {
     console.error(`Could not start server on port ${PORT}:`, error.message);
     process.exit(1);

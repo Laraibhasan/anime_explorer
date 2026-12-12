@@ -1,0 +1,19 @@
+<%
+  const meta = [anime.format, anime.year, anime.episodes ? `${anime.episodes} ep` : null].filter(Boolean).join(" · ");
+%>
+<article class="card" data-id="<%= anime.id %>" data-anime="<%= JSON.stringify(anime) %>">
+  <button class="card-open js-open" type="button" aria-label="<%= anime.title %>: show details">
+    <span class="poster" <%- anime.color ? `style="--poster-color: ${anime.color}"` : "" %>>
+      <% if (anime.image) { %><img src="<%= anime.image %>" alt="" loading="lazy" decoding="async" width="230" height="345"><% } %>
+      <% if (anime.score) { %><span class="score"><%- include('icons', { icon: 'star' }) %><%= anime.score %></span><% } %>
+    </span>
+    <span class="card-body">
+      <span class="card-title"><%= anime.title %></span>
+      <% if (meta) { %><span class="card-meta"><%= meta %></span><% } %>
+    </span>
+  </button>
+  <button class="fav-btn js-fav <%= anime.isFavorited ? 'is-active' : '' %>" type="button" data-id="<%= anime.id %>"
+    aria-pressed="<%= anime.isFavorited ? 'true' : 'false' %>" aria-label="Favorite <%= anime.title %>">
+    <%- include('icons', { icon: 'heart' }) %>
+  </button>
+</article>

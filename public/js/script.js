@@ -1,257 +1,229 @@
-let currentPage = 1;
-let currentGenre = '';
-let loading = false;
+(() => {
+  const isLoggedIn = document.body.dataset.loggedIn === "true";
+  const onFavoritesPage = document.body.dataset.page === "favorites";
 
-// On a search results page, "Load More" should load more search results.
-const searchQuery = window.location.pathname === '/search'
-  ? new URLSearchParams(window.location.search).get('q') || ''
-  : '';
+  // ---------- Toast message ----------
+  const toast = document.getElementById("toast");
+  let toastTimer;
 
-// Anime text comes from an outside API, so escape it before putting it into HTML.
-function escapeHtml(value) {
-  return String(value ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
-function showModal(anime) {
-  const modal = document.getElementById('modal');
-  const modalBody = document.getElementById('modalBody');
-  modalBody.innerHTML = `
-    <h2>${escapeHtml(anime.title)}</h2>
-    <p><strong>Episodes:</strong> ${escapeHtml(anime.episodes)}</p>
-    <p><strong>Score:</strong> ${escapeHtml(anime.score)}</p>
-    <p><strong>Synopsis:</strong> ${escapeHtml(anime.synopsis)}</p>
-  `;
-  modal.style.display = 'flex';
-}
-
-function closeModal() {
-  document.getElementById('modal').style.display = 'none';
-}
-
-window.addEventListener('click', (e) => {
-  if (e.target === document.getElementById('modal')) {
-    closeModal();
-  }
-});
-
-function createCard(anime) {
-  const card = document.createElement('div');
-  card.className = 'anime-card';
-  card.dataset.title = anime.title;
-  card.dataset.episodes = anime.episodes || 'N/A';
-  card.dataset.score = anime.score || 'N/A';
-  card.dataset.synopsis = anime.synopsis || 'No synopsis available.';
-
-  const isFavorited = !!anime.isFavorited;
-
-  card.innerHTML = `
-    <div class="anime-card-content">
-      <img src="${escapeHtml(anime.images.jpg.image_url)}" alt="${escapeHtml(anime.title)}"/>
-      <div class="anime-info">
-        <h3>${escapeHtml(anime.title)}</h3>
-        <p>Score: ${escapeHtml(anime.score || 'N/A')}</p>
-        <p>Episodes: ${escapeHtml(anime.episodes || 'N/A')}</p>
-      </div>
-    </div>
-    <div class="anime-card-footer">
-      <button
-        class="favorite-btn ${isFavorited ? 'favorited' : ''}"
-        data-id="${escapeHtml(anime.mal_id)}">
-        ${isFavorited ? 'Added to Favorites' : 'Add to Favorites'}
-      </button>
-    </div>
-  `;
-
-  return card;
-}
-
-window.addEventListener('pageshow', (event) => {
-  if (localStorage.getItem('favoritesChanged') === 'true' || event.persisted) {
-    localStorage.removeItem('favoritesChanged');
-    window.location.reload();
-  }
-});
-
-function loadMoreAnime() {
-  if (loading) return;
-  loading = true;
-  const nextPage = currentPage + 1;
-
-  let url;
-  if (currentGenre) {
-    url = `/genre?genre=${encodeURIComponent(currentGenre)}&page=${nextPage}`;
-  } else if (searchQuery) {
-    url = `/search?q=${encodeURIComponent(searchQuery)}&page=${nextPage}`;
-  } else {
-    url = `/?page=${nextPage}`;
+  function showToast(message, link) {
+    if (!toast) return;
+    toast.replaceChildren(document.createTextNode(message));
+    if (link) {
+      const a = document.createElement("a");
+      a.href = link.href;
+      a.textContent = link.text;
+      toast.append(a);
+    }
+    toast.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { toast.hidden = true; }, 4000);
   }
 
-  fetch(url, { headers: { 'X-Requested-With': 'XMLHttpRequest' } })
-    .then(res => {
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      return res.json();
-    })
-    .then(data => {
-      const container = document.getElementById('animeList');
-      data.animeList.forEach(anime => {
-        container.appendChild(createCard(anime));
+  // ---------- Details popup ----------
+  const dialog = document.getElementById("animeDialog");
+  const el = id => document.getElementById(id);
+
+  function openDetails(anime) {
+    if (!dialog) return;
+
+    const banner = el("dialogBanner");
+    banner.style.backgroundImage = anime.banner ? `url("${encodeURI(anime.banner)}")` : "";
+    banner.style.setProperty("--dialog-color", anime.color || "#3a0a0d");
+
+    const cover = el("dialogCover");
+    cover.hidden = !anime.image;
+    if (anime.image) cover.src = anime.image;
+
+    el("dialogTitle").textContent = anime.title;
+
+    const meta = el("dialogMeta");
+    meta.replaceChildren();
+    if (anime.score) {
+      const score = document.createElement("span");
+      score.className = "hero-score";
+      score.textContent = `★ ${anime.score}`;
+      meta.append(score);
+    }
+    [anime.format, anime.year, anime.episodes && `${anime.episodes} episodes`, anime.status]
+      .filter(Boolean)
+      .forEach(text => {
+        const span = document.createElement("span");
+        span.textContent = text;
+        meta.append(span);
       });
-      currentPage = nextPage;
-    })
-    .catch(err => {
-      console.error('Failed to load more anime:', err);
-    })
-    .finally(() => {
-      loading = false;
+
+    el("dialogGenres").replaceChildren(
+      ...anime.genres.map(genre => {
+        const li = document.createElement("li");
+        li.textContent = genre;
+        return li;
+      })
+    );
+
+    el("dialogSynopsis").textContent = anime.synopsis || "No synopsis available.";
+
+    const link = el("dialogLink");
+    link.hidden = !anime.url;
+    if (anime.url) link.href = anime.url;
+
+    const favButton = el("dialogFav");
+    favButton.dataset.id = anime.id;
+    renderFavButton(favButton, favorites.has(anime.id));
+
+    dialog.showModal();
+    dialog.scrollTop = 0;
+  }
+
+  if (dialog) {
+    dialog.addEventListener("click", e => {
+      // Clicking the dark area around the popup, or the × button, closes it
+      if (e.target === dialog || e.target.closest("[data-close]")) dialog.close();
     });
-}
+  }
 
-function filterByGenre(genreId) {
-  fetch(`/genre?genre=${encodeURIComponent(genreId)}&page=1`, {
-    headers: { 'X-Requested-With': 'XMLHttpRequest' }
-  })
-    .then(res => {
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      return res.json();
-    })
-    .then(data => {
-      currentGenre = genreId;
-      currentPage = 1;
-      const container = document.getElementById('animeList');
-      container.innerHTML = '';
-      data.animeList.forEach(anime => {
-        container.appendChild(createCard(anime));
-      });
-    })
-    .catch(err => {
-      console.error('Failed to filter by genre:', err);
+  // ---------- Favorites ----------
+  const favorites = new Set(
+    [...document.querySelectorAll(".js-fav.is-active")].map(button => button.dataset.id)
+  );
+
+  function renderFavButton(button, isFavorite) {
+    button.classList.toggle("is-active", isFavorite);
+    button.setAttribute("aria-pressed", String(isFavorite));
+    const label = button.querySelector(".fav-label");
+    if (label) label.textContent = isFavorite ? "In favorites" : "Add to favorites";
+  }
+
+  // The same anime can appear more than once (banner, trending row, grid, popup)
+  function renderAllFavButtons(id, isFavorite) {
+    document.querySelectorAll(`.js-fav[data-id="${CSS.escape(id)}"]`).forEach(button => {
+      renderFavButton(button, isFavorite);
     });
-}
+  }
 
-function showEmptyFavoritesMessage(container) {
-  if (window.location.pathname !== '/favorites') return;
-  if (container.querySelector('.anime-card')) return;
-  const message = document.createElement('p');
-  message.className = 'empty-message';
-  message.textContent = 'You don’t have any favorites yet. Go add some!';
-  container.appendChild(message);
-}
+  async function toggleFavorite(button) {
+    const id = button.dataset.id;
+    if (!id || button.disabled) return;
 
-// One click handler on the list covers every card, including cards added later
-// by "Load More" or the genre filter, so it only needs to be set up once.
-function setUpAnimeList() {
-  const container = document.getElementById('animeList');
-  if (!container) return; // no anime list on this page
-
-  container.addEventListener('click', async (e) => {
-    const btn = e.target.closest('.favorite-btn');
-    if (btn) {
-      await toggleFavorite(btn, container);
+    if (!isLoggedIn) {
+      showToast("Log in to save favorites.", { href: "/login", text: "Log in" });
       return;
     }
 
-    const card = e.target.closest('.anime-card');
-    if (card) {
-      showModal({
-        title: card.dataset.title,
-        episodes: card.dataset.episodes,
-        score: card.dataset.score,
-        synopsis: card.dataset.synopsis
+    const wasFavorite = favorites.has(id);
+    const isFavorite = !wasFavorite;
+
+    // Update right away; undo if the server says no
+    isFavorite ? favorites.add(id) : favorites.delete(id);
+    renderAllFavButtons(id, isFavorite);
+    button.classList.remove("pop");
+    void button.offsetWidth; // restart the animation
+    if (isFavorite) button.classList.add("pop");
+    button.disabled = true;
+
+    try {
+      const res = await fetch(isFavorite ? "/favorites/add" : "/favorites/remove", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Requested-With": "XMLHttpRequest" },
+        body: JSON.stringify({ animeId: id }),
       });
-    }
-  });
-}
-
-async function toggleFavorite(btn, container) {
-  if (btn.disabled) return;
-
-  const animeId = btn.dataset.id;
-  const isCurrentlyFavorited = btn.classList.contains('favorited');
-
-  // If user is not logged in and tries to add favorite, show alert
-  if ((!window.isLoggedIn || window.isLoggedIn === 'false') && !isCurrentlyFavorited) {
-    alert('Please log in to add favorites.');
-    return;
-  }
-  const url = isCurrentlyFavorited ? '/favorites/remove' : '/favorites/add';
-
-  btn.disabled = true;
-
-  try {
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ animeId }),
-    });
-
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      console.error('Favorite toggle failed:', err.error || res.statusText);
-      return;
-    }
-
-    if (isCurrentlyFavorited) {
-      btn.classList.remove('favorited');
-      btn.textContent = 'Add to Favorites';
-
-      if (window.location.pathname === '/favorites') {
-        const card = btn.closest('.anime-card');
-        if (card) {
-          card.remove();
-          localStorage.setItem('favoritesChanged', 'true');
-          showEmptyFavoritesMessage(container);
-        }
+      if (res.status === 401) {
+        window.location.href = `/login?next=${encodeURIComponent(location.pathname + location.search)}`;
+        return;
       }
-    } else {
-      btn.classList.add('favorited');
-      btn.textContent = 'Added to Favorites';
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+
+      if (onFavoritesPage && !isFavorite) removeFromFavoritesPage(id);
+    } catch (err) {
+      console.error("Couldn't update favorite:", err);
+      wasFavorite ? favorites.add(id) : favorites.delete(id);
+      renderAllFavButtons(id, wasFavorite);
+      showToast("Couldn't update your favorites. Please try again.");
+    } finally {
+      button.disabled = false;
     }
-  } catch (err) {
-    console.error('Request error:', err);
-  } finally {
-    btn.disabled = false;
   }
-}
 
-function setUpMenu() {
-  const hamburger = document.getElementById('hamburger');
-  const menu = document.getElementById('menu');
-  if (!hamburger || !menu) return;
+  function removeFromFavoritesPage(id) {
+    document.querySelectorAll(`#animeGrid .card[data-id="${CSS.escape(id)}"]`).forEach(card => card.remove());
+    const remaining = document.querySelectorAll("#animeGrid .card").length;
+    const count = el("favCount");
+    if (count) {
+      count.textContent = `${remaining} saved`;
+      count.hidden = remaining === 0;
+    }
+    const empty = el("favEmpty");
+    if (empty) empty.hidden = remaining > 0;
+    if (dialog?.open && remaining === 0) dialog.close();
+  }
 
-  hamburger.addEventListener('click', (e) => {
-    e.stopPropagation();
-    menu.classList.toggle('show');
+  // ---------- Clicks ----------
+  document.addEventListener("click", e => {
+    const favButton = e.target.closest(".js-fav");
+    if (favButton) {
+      toggleFavorite(favButton);
+      return;
+    }
+
+    const opener = e.target.closest(".js-open");
+    if (opener) {
+      const holder = opener.closest("[data-anime]");
+      if (holder) openDetails(JSON.parse(holder.dataset.anime));
+    }
   });
 
-  // Close the menu when a link inside it is clicked, or when clicking anywhere else
-  menu.addEventListener('click', (e) => {
-    if (e.target.closest('a')) menu.classList.remove('show');
-  });
-  document.addEventListener('click', (e) => {
-    if (!menu.contains(e.target)) menu.classList.remove('show');
-  });
-}
+  // ---------- Load more ----------
+  const loadMoreButton = el("loadMore");
+  const grid = el("animeGrid");
+  let nextPage = 2;
 
-document.addEventListener('DOMContentLoaded', () => {
-  setUpAnimeList();
-  setUpMenu();
+  if (loadMoreButton && grid) {
+    loadMoreButton.addEventListener("click", async () => {
+      loadMoreButton.disabled = true;
+      loadMoreButton.classList.add("is-loading");
 
-  const genreSelect = document.getElementById('genreSelect');
-  if (genreSelect) {
-    genreSelect.addEventListener('change', () => {
-      const selected = genreSelect.value;
-      if (selected) {
-        filterByGenre(selected);
-      } else {
-        window.location.href = '/';
+      const url = new URL(window.location.href);
+      url.searchParams.set("page", nextPage);
+
+      try {
+        const res = await fetch(url, { headers: { "X-Requested-With": "XMLHttpRequest" } });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+
+        grid.insertAdjacentHTML("beforeend", data.html);
+        grid.querySelectorAll(".js-fav.is-active").forEach(button => favorites.add(button.dataset.id));
+        nextPage += 1;
+        loadMoreButton.hidden = !data.hasNextPage;
+      } catch (err) {
+        console.error("Couldn't load more anime:", err);
+        showToast("Couldn't load more anime. Please try again.");
+      } finally {
+        loadMoreButton.disabled = false;
+        loadMoreButton.classList.remove("is-loading");
       }
     });
   }
 
-  document.getElementById('loadMoreBtn')?.addEventListener('click', loadMoreAnime);
-});
+  // ---------- Account menu ----------
+  const account = document.querySelector(".account");
+  if (account) {
+    document.addEventListener("click", e => {
+      if (account.open && !account.contains(e.target)) account.open = false;
+    });
+    document.addEventListener("keydown", e => {
+      if (e.key === "Escape" && account.open) account.open = false;
+    });
+  }
+
+  // ---------- Images ----------
+  // Hide images that fail to load, leaving the colored poster background
+  document.addEventListener("error", e => {
+    if (e.target.tagName === "IMG") e.target.classList.add("is-broken");
+  }, true);
+
+  // Coming back with the browser's Back button can show an old copy of the page;
+  // reload so the hearts match what's saved.
+  window.addEventListener("pageshow", e => {
+    if (e.persisted) window.location.reload();
+  });
+})();

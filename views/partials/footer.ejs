@@ -1,0 +1,29 @@
+<footer class="site-footer">
+  <p>Anime data from <a href="https://anilist.co" target="_blank" rel="noopener">AniList</a> · Anime Explorer</p>
+</footer>
+
+<dialog class="anime-dialog" id="animeDialog" aria-labelledby="dialogTitle">
+  <button class="dialog-close" type="button" aria-label="Close" data-close>&times;</button>
+  <div class="dialog-banner" id="dialogBanner"></div>
+  <div class="dialog-body">
+    <img class="dialog-cover" id="dialogCover" alt="" width="160" height="240">
+    <div class="dialog-info">
+      <h2 class="dialog-title" id="dialogTitle"></h2>
+      <p class="dialog-meta" id="dialogMeta"></p>
+      <ul class="tags" id="dialogGenres"></ul>
+      <p class="dialog-synopsis" id="dialogSynopsis"></p>
+      <div class="dialog-actions">
+        <button class="btn btn-primary js-fav js-fav-label" type="button" id="dialogFav" data-id="" aria-pressed="false">
+          <%- include('icons', { icon: 'heart' }) %><span class="fav-label">Add to favorites</span>
+        </button>
+        <a class="btn btn-secondary" id="dialogLink" target="_blank" rel="noopener">View on AniList ↗</a>
+      </div>
+    </div>
+  </div>
+</dialog>
+
+<div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+<script src="/js/script.js?v=<%= locals.assetVersion || "" %>" defer></script>
+</body>
+</html>

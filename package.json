@@ -4,25 +4,26 @@
   "main": "server.js",
   "type": "module",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
-    "start": "node server.js"
+    "start": "node server.js",
+    "dev": "node --watch server.js"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
-  "description": "",
+  "description": "Discover, search and save your favorite anime. Express + EJS + MongoDB, with anime data from AniList.",
   "dependencies": {
-    "axios": "^1.10.0",
-    "bcrypt": "^5.1.1",
-    "body-parser": "^1.20.2",
-    "connect-mongo": "^4.6.0",
+    "bcryptjs": "^3.0.3",
+    "connect-mongo": "^6.0.0",
     "dotenv": "^16.3.1",
     "ejs": "^3.1.10",
     "express": "^5.1.0",
     "express-session": "^1.17.3",
-    "mongoose": "^6.9.0",
+    "mongoose": "^9.13.4",
     "passport": "^0.7.0",
     "passport-google-oauth2": "^0.2.0",
     "passport-local": "^1.0.0"
+  },
+  "engines": {
+    "node": ">=20.19"
   }
 }

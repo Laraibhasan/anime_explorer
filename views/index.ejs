@@ -1,96 +1,63 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
-  <title>Anime Explorer</title>
-  <link rel="stylesheet" href="/css/style.css" />
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Staatliches&display=swap" rel="stylesheet">
-  <script>
-    window.isLoggedIn = "<%= user ? 'true' : 'false' %>";
-  </script>
-</head>
-<body>
-  <header>
-    <h1>Anime Explorer</h1>
-    <form id="searchForm" action="/search" method="get">
-      <input type="text" name="q" placeholder="Search anime..." />
-      <button type="submit">Search</button>
-    </form>
-    <select id="genreSelect">
-      <option value="">Filter by Genre</option>
-      <option value="1">Action</option>
-      <option value="2">Adventure</option>
-      <option value="4">Comedy</option>
-      <option value="8">Drama</option>
-      <option value="10">Fantasy</option>
-      <option value="14">Horror</option>
-      <option value="22">Romance</option>
-      <option value="24">Sci-Fi</option>
-      <option value="30">Sports</option>
-    </select>
-    <div class="menu-container">
-      <div class="hamburger" id="hamburger">&#9776;</div>
-      <div class="menu" id="menu">
-        <ul>
-          <li><a href="/favorites">Favorites</a></li>
-          <% if (user) { %>
-            <li class="user-info">
-              <span><%= user.email %></span>
-              <a href="/logout">Logout</a>
-            </li>
-          <% } else { %>
-            <li><a href="/login">Login</a></li>
-            <li><a href="/signup">Sign Up</a></li>
-          <% } %>
-        </ul>
-      </div>
-    </div>
-  </header>
+<%- include('partials/head') %>
+<body data-logged-in="<%= user ? 'true' : 'false' %>">
+<%- include('partials/header') %>
 
-<main id="animeList">
-  <% animeList.forEach(anime => { %>
-    <div class="anime-card"
-         data-title="<%= anime.title %>"
-         data-episodes="<%= anime.episodes || 'N/A' %>"
-         data-score="<%= anime.score || 'N/A' %>"
-         data-synopsis="<%= anime.synopsis ? anime.synopsis.replace(/"/g, '&quot;') : 'No synopsis available.' %>">
-      
-      <div class="anime-card-content">
-        <img src="<%= anime.images.jpg.image_url %>" alt="<%= anime.title %>" />
-        <div class="anime-info">
-          <h3><%= anime.title %></h3>
-          <p>Score: <%= anime.score || 'N/A' %></p>
-          <p>Episodes: <%= anime.episodes || 'N/A' %></p>
+<main class="page" id="main">
+  <% if (featured) { %>
+    <% const heroMeta = [featured.format, featured.year, featured.episodes ? `${featured.episodes} episodes` : null].filter(Boolean).join(" · "); %>
+    <section class="hero" data-anime="<%= JSON.stringify(featured) %>">
+      <img class="hero-bg" src="<%= featured.banner %>" alt="" fetchpriority="high" decoding="async">
+      <div class="hero-content">
+        <p class="eyebrow">#1 trending now</p>
+        <h1 class="hero-title"><%= featured.title %></h1>
+        <p class="hero-meta">
+          <% if (featured.score) { %><span class="hero-score"><%- include('partials/icons', { icon: 'star' }) %><%= featured.score %></span><% } %>
+          <%= heroMeta %>
+        </p>
+        <% if (featured.synopsis) { %><p class="hero-synopsis"><%= featured.synopsis %></p><% } %>
+        <div class="hero-actions">
+          <button class="btn btn-primary btn-lg js-open" type="button">More info</button>
+          <button class="btn btn-secondary btn-lg js-fav js-fav-label <%= featured.isFavorited ? 'is-active' : '' %>" type="button"
+            data-id="<%= featured.id %>" aria-pressed="<%= featured.isFavorited ? 'true' : 'false' %>">
+            <%- include('partials/icons', { icon: 'heart' }) %><span class="fav-label"><%= featured.isFavorited ? 'In favorites' : 'Add to favorites' %></span>
+          </button>
         </div>
       </div>
+    </section>
+  <% } %>
 
-      <div class="anime-card-footer">
-        <button
-          class="favorite-btn <%= anime.isFavorited ? 'favorited' : '' %>"
-          data-id="<%= anime.mal_id %>">
-          <%= anime.isFavorited ? 'Added to Favorites' : 'Add to Favorites' %>
-        </button>
+  <% if (trending.length) { %>
+    <section class="section">
+      <div class="section-head"><h2>Trending now</h2></div>
+      <div class="row-scroll"><%- include('partials/cards', { animeList: trending }) %></div>
+    </section>
+  <% } %>
+
+  <nav class="chips" aria-label="Browse by genre">
+    <a class="chip <%= !genre && !query ? 'is-active' : '' %>" href="/">All</a>
+    <% genres.forEach(g => { %>
+      <a class="chip <%= genre === g ? 'is-active' : '' %>" href="/?genre=<%= encodeURIComponent(g) %>" <%- genre === g ? 'aria-current="page"' : '' %>><%= g %></a>
+    <% }) %>
+  </nav>
+
+  <section class="section">
+    <div class="section-head">
+      <<%= featured ? 'h2' : 'h1' %>><%= heading %></<%= featured ? 'h2' : 'h1' %>>
+    </div>
+
+    <% if (animeList.length) { %>
+      <div class="grid" id="animeGrid"><%- include('partials/cards', { animeList }) %></div>
+      <div class="load-more">
+        <button class="btn btn-secondary btn-lg" id="loadMore" type="button" <%= hasNextPage ? '' : 'hidden' %>>Load more</button>
       </div>
-
-    </div>
-  <% }) %>
+    <% } else { %>
+      <div class="empty">
+        <h3>No anime found</h3>
+        <p><%= query ? `Nothing matched “${query}”. Try a different title or spelling.` : 'Nothing to show here yet.' %></p>
+        <a class="btn btn-primary" href="/">Back to top anime</a>
+      </div>
+    <% } %>
+  </section>
 </main>
-  
-  <div class="load-more-container">
-    <button id="loadMoreBtn">Load More</button>
-  </div>  
 
-
-  <div id="modal" class="modal">
-    <div class="modal-content">
-      <span class="close" onclick="closeModal()">&times;</span>
-      <div id="modalBody"></div>
-    </div>
-  </div>
-  
-  <script src="/js/script.js"></script>
-</body>
-</html>
+<%- include('partials/footer') %>
