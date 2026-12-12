@@ -12,16 +12,23 @@
 <body>
   <header>
     <h1>FAVORITES</h1>
-      <ul class="menu">
-        <li><a href="/">Home</a></li>
-        <li><a href="/favorites" class="active">Favorites</a></li>
-        <% if (user) { %>
-          <li class="user-info">Logged in as <%= user.email %></li>
-          <li><a href="/logout">Logout</a></li>
-        <% } else { %>
-          <li><a href="/login">Login</a></li>
-        <% } %>
-      </ul>
+    <div class="menu-container">
+      <div class="hamburger" id="hamburger">&#9776;</div>
+      <div class="menu" id="menu">
+        <ul>
+          <li><a href="/">Home</a></li>
+          <li><a href="/favorites" class="active">Favorites</a></li>
+          <% if (user) { %>
+            <li class="user-info">
+              <span><%= user.email %></span>
+              <a href="/logout">Logout</a>
+            </li>
+          <% } else { %>
+            <li><a href="/login">Login</a></li>
+          <% } %>
+        </ul>
+      </div>
+    </div>
   </header>
 
   <main id="animeList">

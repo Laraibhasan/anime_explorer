@@ -37,7 +37,7 @@ It lets users search anime (via AniList API), log in, manage favorites, and sign
 
 - Passport.js (Local + Google OAuth)
 
-- PostgreSQL (Favorites & User Data)
+- MongoDB + Mongoose (Favorites & User Data)
 
 - AniList GraphQL API (Anime data, no API key needed)
 
@@ -50,9 +50,8 @@ It lets users search anime (via AniList API), log in, manage favorites, and sign
 │   ├── login.ejs
 │   ├── signup.ejs
 │   ├── favorites.ejs
-├── server.js        # Main Express server
-├── routes/          # App routes
-├── models/          # DB schemas (if using Sequelize/pg)
+├── server.js        # Express server: routes, DB models, auth, AniList API calls
+├── package.json
 └── README.md
 
 🤝 Contributing

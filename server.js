@@ -240,23 +240,20 @@ async function fetchAnimeByIds(ids) {
   return ids.map(id => found.get(id)).filter(Boolean);
 }
 
+// Mark which anime in a list the logged-in user has favorited.
+async function markFavorites(req, animeList) {
+  if (!req.isAuthenticated()) return animeList;
+  const favDocs = await Favorite.find({ user_id: req.user._id });
+  const favorites = new Set(favDocs.map(f => f.anime_id));
+  return animeList.map(anime => ({ ...anime, isFavorited: favorites.has(anime.mal_id) }));
+}
+
 // ---------- Routes ----------
 app.get("/", async (req, res) => {
   const page = parseInt(req.query.page, 10) || 1;
   try {
     // Fetch top anime
-    let animeList = await fetchAnimeList({ page, sort: ["SCORE_DESC"] });
-
-    let favorites = [];
-    if (req.isAuthenticated()) {
-      const favDocs = await Favorite.find({ user_id: req.user._id });
-      favorites = favDocs.map(f => f.anime_id);
-    }
-
-    animeList = animeList.map(anime => ({
-      ...anime,
-      isFavorited: favorites.includes(String(anime.mal_id)),
-    }));
+    const animeList = await markFavorites(req, await fetchAnimeList({ page, sort: ["SCORE_DESC"] }));
 
     if (req.get("X-Requested-With") === "XMLHttpRequest") {
       return res.json({ animeList, page });
@@ -369,10 +366,17 @@ app.post("/favorites/remove", async (req, res) => {
 
 app.get("/search", async (req, res) => {
   const query = req.query.q;
+  const page = parseInt(req.query.page, 10) || 1;
   if (!query) return res.redirect("/");
   try {
-    const animeList = await fetchAnimeList({ page: 1, search: query, sort: ["SEARCH_MATCH"] });
-    res.render("index", { animeList, user: req.user });
+    const animeList = await markFavorites(
+      req,
+      await fetchAnimeList({ page, search: query, sort: ["SEARCH_MATCH"] })
+    );
+    if (req.get("X-Requested-With") === "XMLHttpRequest") {
+      return res.json({ animeList, page });
+    }
+    res.render("index", { animeList, page, user: req.user || null });
   } catch (err) {
     console.error("GET /search failed:", err.code || err.response?.status, err.message);
     res.status(500).send("Failed to search anime");
@@ -384,7 +388,7 @@ app.get("/genre", async (req, res) => {
   const page = parseInt(req.query.page) || 1;
   if (!genre) return res.json({ animeList: [] });
   try {
-    const animeList = await fetchAnimeList({ page, genre, sort: ["SCORE_DESC"] });
+    const animeList = await markFavorites(req, await fetchAnimeList({ page, genre, sort: ["SCORE_DESC"] }));
     res.json({ animeList });
   } catch (err) {
     console.error("GET /genre failed:", err.code || err.response?.status, err.message);
