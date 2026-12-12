@@ -5,7 +5,7 @@ import { fileURLToPath } from "url";
 import express from "express";
 import session from "express-session";
 import passport, { googleEnabled, hashPassword, MIN_PASSWORD_LENGTH } from "./lib/auth.js";
-import { Favorite, User, createSessionStore, dbStatus, favoriteIdsFor, findUserByEmail } from "./lib/db.js";
+import { Favorite, User, connectDb, createSessionStore, dbStatus, favoriteIdsFor, findUserByEmail } from "./lib/db.js";
 import { GENRES, fetchAnimeByIds, fetchAnimePage, isValidAnimeId } from "./lib/anilist.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -30,20 +30,33 @@ if (!sessionSecret) {
   console.warn("SESSION_SECRET is not set: using a temporary one (logins reset when the server restarts).");
 }
 
-app.use(
-  session({
-    secret: sessionSecret,
-    store: createSessionStore(),
-    resave: false,
-    saveUninitialized: false,
-    cookie: {
-      maxAge: 1000 * 60 * 60 * 24 * 7, // 7 days
-      httpOnly: true,
-      sameSite: "lax",
-      secure: "auto", // HTTPS-only cookie when the site is served over HTTPS
-    },
-  })
-);
+const sessionOptions = {
+  secret: sessionSecret,
+  resave: false,
+  saveUninitialized: false,
+  cookie: {
+    maxAge: 1000 * 60 * 60 * 24 * 7, // 7 days
+    httpOnly: true,
+    sameSite: "lax",
+    secure: "auto", // HTTPS-only cookie when the site is served over HTTPS
+  },
+};
+
+// Logins are stored in MongoDB. Each request first waits for the database
+// connection (see connectDb); if the database can't be reached, the page still
+// works, just as a logged-out visitor (sessions kept in memory for that server only).
+const memorySessions = session(sessionOptions);
+let databaseSessions = null;
+
+app.use(async (req, res, next) => {
+  try {
+    await connectDb();
+  } catch {
+    return memorySessions(req, res, next);
+  }
+  databaseSessions ??= session({ ...sessionOptions, store: createSessionStore() });
+  databaseSessions(req, res, next);
+});
 app.use(passport.initialize());
 app.use(passport.session());
 
