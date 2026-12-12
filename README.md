@@ -1,13 +1,13 @@
 🎌 Anime Explorer
 
 Anime Explorer is a Netflix-style anime discovery website built with Node.js, Express, EJS, and MongoDB.
-It lets users search anime (via Jikan API), log in, manage favorites, and sign in with Google.
+It lets users search anime (via AniList API), log in, manage favorites, and sign in with Google.
 
 👉 **Live Demo:** [Anime Explorer](https://anime-explorer.onrender.com/)  
 
 🚀 Features
 
-🔍 Search & Explore: Find anime using Jikan API
+🔍 Search & Explore: Find anime using AniList API
 
 ❤️ Favorites: Add / remove anime from your personal list.
 
@@ -39,7 +39,7 @@ It lets users search anime (via Jikan API), log in, manage favorites, and sign i
 
 - PostgreSQL (Favorites & User Data)
 
-- Jikan API (Anime data)
+- AniList GraphQL API (Anime data, no API key needed)
 
 📂 Project Structure
 ├── public/          # Static assets (CSS, JS, images)

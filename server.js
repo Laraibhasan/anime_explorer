@@ -133,22 +133,111 @@ passport.deserializeUser(async (id, done) => {
   }
 });
 
-// ---------- Helper ----------
-const delay = ms => new Promise(res => setTimeout(res, ms));
+// ---------- AniList API helpers ----------
+const ANILIST_URL = "https://graphql.anilist.co";
+const PER_PAGE = 25;
 
-async function fetchAnime(id, retries = 3) {
-  try {
-    const response = await fetch(`https://api.jikan.moe/v4/anime/${id}`);
-    if (!response.ok) throw new Error("Bad response");
-    const data = await response.json();
-    return data.data || null;
-  } catch (err) {
-    if (retries > 0) {
-      await delay(1000);
-      return fetchAnime(id, retries - 1);
+// The genre dropdown in views/index.ejs uses the old Jikan/MyAnimeList genre IDs.
+// AniList filters by genre name instead, so map the IDs to names here.
+const GENRES = {
+  1: "Action",
+  2: "Adventure",
+  4: "Comedy",
+  8: "Drama",
+  10: "Fantasy",
+  14: "Horror",
+  22: "Romance",
+  24: "Sci-Fi",
+  30: "Sports",
+};
+
+const MEDIA_FIELDS = `
+  id
+  idMal
+  title { romaji english }
+  episodes
+  averageScore
+  description(asHtml: false)
+  coverImage { large }
+`;
+
+const LIST_QUERY = `
+  query ($page: Int, $perPage: Int, $search: String, $genre: String, $sort: [MediaSort]) {
+    Page(page: $page, perPage: $perPage) {
+      media(type: ANIME, search: $search, genre: $genre, sort: $sort, isAdult: false) { ${MEDIA_FIELDS} }
     }
-    return null;
   }
+`;
+
+const BY_MAL_IDS_QUERY = `
+  query ($ids: [Int], $perPage: Int) {
+    Page(perPage: $perPage) { media(type: ANIME, idMal_in: $ids) { ${MEDIA_FIELDS} } }
+  }
+`;
+
+const BY_ANILIST_IDS_QUERY = `
+  query ($ids: [Int], $perPage: Int) {
+    Page(perPage: $perPage) { media(type: ANIME, id_in: $ids) { ${MEDIA_FIELDS} } }
+  }
+`;
+
+// AniList descriptions can contain HTML tags (<br>, <i>) and entities.
+function cleanDescription(text) {
+  if (!text) return null;
+  return text
+    .replace(/<br\s*\/?>/gi, " ")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&quot;/g, '"')
+    .replace(/&#039;/g, "'")
+    .replace(/&amp;/g, "&")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+// Favorites are stored by MyAnimeList ID (from when the app used Jikan), and AniList
+// knows each anime's MAL ID, so existing favorites keep working. The few AniList
+// entries with no MAL ID get an "al-<AniList id>" ID instead.
+function animeId(media) {
+  return media.idMal ? String(media.idMal) : `al-${media.id}`;
+}
+
+// Convert an AniList result into the shape the views and public/js/script.js expect
+// (the same fields the Jikan API used to return).
+function toAnime(media) {
+  return {
+    mal_id: animeId(media),
+    title: media.title.english || media.title.romaji,
+    episodes: media.episodes,
+    score: media.averageScore ? (media.averageScore / 10).toFixed(1) : null,
+    synopsis: cleanDescription(media.description),
+    images: { jpg: { image_url: media.coverImage.large } },
+  };
+}
+
+async function anilist(query, variables) {
+  const response = await axios.post(ANILIST_URL, { query, variables }, { timeout: 15000 });
+  return response.data.data.Page.media;
+}
+
+async function fetchAnimeList(variables) {
+  const media = await anilist(LIST_QUERY, { perPage: PER_PAGE, ...variables });
+  return media.map(toAnime);
+}
+
+// Look up several anime by their stored IDs, 50 at a time (AniList's page limit),
+// and return them in the same order as the IDs.
+async function fetchAnimeByIds(ids) {
+  const malIds = ids.filter(id => /^\d+$/.test(id)).map(Number);
+  const anilistIds = ids.filter(id => id.startsWith("al-")).map(id => Number(id.slice(3)));
+
+  const found = new Map();
+  for (const [query, list] of [[BY_MAL_IDS_QUERY, malIds], [BY_ANILIST_IDS_QUERY, anilistIds]]) {
+    for (let i = 0; i < list.length; i += 50) {
+      const media = await anilist(query, { ids: list.slice(i, i + 50), perPage: 50 });
+      media.forEach(m => found.set(animeId(m), toAnime(m)));
+    }
+  }
+  return ids.map(id => found.get(id)).filter(Boolean);
 }
 
 // ---------- Routes ----------
@@ -156,8 +245,7 @@ app.get("/", async (req, res) => {
   const page = parseInt(req.query.page, 10) || 1;
   try {
     // Fetch top anime
-    const { data } = await axios.get(`https://api.jikan.moe/v4/top/anime?page=${page}`);
-    let animeList = data.data;
+    let animeList = await fetchAnimeList({ page, sort: ["SCORE_DESC"] });
 
     let favorites = [];
     if (req.isAuthenticated()) {
@@ -176,6 +264,7 @@ app.get("/", async (req, res) => {
     res.render("index", { animeList, page, user: req.user || null });
 
   } catch (err) {
+    console.error("GET / failed:", err.code || err.response?.status, err.message);
     res.status(500).send("Failed to fetch anime data");
   }
 });
@@ -219,18 +308,14 @@ app.get("/favorites", async (req, res) => {
     const favDocs = await Favorite.find({ user_id: req.user._id });
     const favoriteIds = favDocs.map(r => r.anime_id);
 
-    const animeList = [];
-    for (const id of favoriteIds) {
-      const anime = await fetchAnime(id);
-      if (anime) animeList.push(anime);
-      await delay(350);
-    }
+    const animeList = await fetchAnimeByIds(favoriteIds);
 
     if (req.get("X-Requested-With") === "XMLHttpRequest") {
       return res.json({ animeList });
     }
     res.render("favorites", { animeList, user: req.user });
   } catch (err) {
+    console.error("GET /favorites failed:", err.code || err.response?.status, err.message);
     res.status(500).send("Server error");
   }
 });
@@ -286,25 +371,31 @@ app.get("/search", async (req, res) => {
   const query = req.query.q;
   if (!query) return res.redirect("/");
   try {
-    const response = await axios.get(`https://api.jikan.moe/v4/anime?q=${encodeURIComponent(query)}`);
-    res.render("index", { animeList: response.data.data, user: req.user });
-  } catch {
+    const animeList = await fetchAnimeList({ page: 1, search: query, sort: ["SEARCH_MATCH"] });
+    res.render("index", { animeList, user: req.user });
+  } catch (err) {
+    console.error("GET /search failed:", err.code || err.response?.status, err.message);
     res.status(500).send("Failed to search anime");
   }
 });
 
 app.get("/genre", async (req, res) => {
-  const genreId = req.query.genre;
+  const genre = GENRES[req.query.genre];
   const page = parseInt(req.query.page) || 1;
-  if (!genreId) return res.json({ animeList: [] });
+  if (!genre) return res.json({ animeList: [] });
   try {
-    const response = await axios.get(
-      `https://api.jikan.moe/v4/anime?genres=${genreId}&order_by=score&sort=desc&page=${page}`
-    );
-    res.json({ animeList: response.data.data });
-  } catch {
+    const animeList = await fetchAnimeList({ page, genre, sort: ["SCORE_DESC"] });
+    res.json({ animeList });
+  } catch (err) {
+    console.error("GET /genre failed:", err.code || err.response?.status, err.message);
     res.status(500).json({ error: "Failed to fetch anime by genre" });
   }
 });
 
-app.listen(PORT, () => console.log(`Server running at http://localhost:${PORT}`));
+app.listen(PORT, (error) => {
+  if (error) {
+    console.error(`Could not start server on port ${PORT}:`, error.message);
+    process.exit(1);
+  }
+  console.log(`Server running at http://localhost:${PORT}`);
+});
