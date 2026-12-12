@@ -30,12 +30,18 @@ const mongoConnection = mongoose.connect(process.env.MONGODB_URI, {
   tls: true,
   tlsInsecure: true, // disable certificate validation for dev/testing only
 });
+// Last database error, shown (without the connection string) on /health
+let lastDbError = null;
 mongoConnection.catch(err => {
+  lastDbError = err;
   console.error("MongoDB connection error:", err);
 });
 
 const db = mongoose.connection;
-db.on("error", console.error.bind(console, "MongoDB connection error:"));
+db.on("error", err => {
+  lastDbError = err;
+  console.error("MongoDB connection error:", err);
+});
 
 // ---------- Define Schemas & Models ----------
 const userSchema = new mongoose.Schema({
@@ -270,6 +276,17 @@ async function markFavorites(req, animeList) {
 }
 
 // ---------- Routes ----------
+// Quick check of whether the server can reach the database.
+app.get("/health", (req, res) => {
+  const states = ["disconnected", "connected", "connecting", "disconnecting"];
+  const hideUri = text => String(text).replace(/mongodb(\+srv)?:\/\/\S+/g, "mongodb://[hidden]");
+  res.json({
+    database: states[mongoose.connection.readyState] || "unknown",
+    mongodbUriSet: Boolean(process.env.MONGODB_URI),
+    lastError: lastDbError ? `${lastDbError.name}: ${hideUri(lastDbError.message)}` : null,
+  });
+});
+
 app.get("/", async (req, res) => {
   const page = parseInt(req.query.page, 10) || 1;
   try {
